@@ -59,6 +59,45 @@ struct Input {
     context_window: ContextWindow,
     cost: Cost,
     rate_limits: Option<RateLimits>,
+    // Recorded to the history only, so each is parsed leniently: a shape this
+    // version does not expect drops that field rather than the whole render.
+    #[serde(default, deserialize_with = "lenient")]
+    effort: Option<Effort>,
+    #[serde(default, deserialize_with = "lenient")]
+    fast_mode: Option<bool>,
+    #[serde(default, deserialize_with = "lenient")]
+    thinking: Option<Thinking>,
+    #[serde(default, deserialize_with = "lenient")]
+    pr: Option<Pr>,
+    #[serde(default, deserialize_with = "lenient")]
+    prompt_cache: Option<history::PromptCache>,
+}
+
+fn lenient<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    Ok(Option::<serde_json::Value>::deserialize(d)?.and_then(|v| serde_json::from_value(v).ok()))
+}
+
+/// Absent when the model has no effort parameter.
+#[derive(Deserialize)]
+struct Effort {
+    level: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Thinking {
+    enabled: Option<bool>,
+}
+
+/// The current branch's open pull request (or GitLab merge request).
+#[derive(Deserialize)]
+struct Pr {
+    number: Option<i64>,
+    /// `approved`, `pending`, `changes_requested` or `draft`.
+    review_state: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -492,6 +531,12 @@ fn main() {
             five_hour_resets: five_hour.and_then(|r| r.resets_at),
             seven_day_pct,
             seven_day_resets: seven_day.and_then(|r| r.resets_at),
+            effort: data.effort.and_then(|e| e.level),
+            fast_mode: data.fast_mode,
+            thinking: data.thinking.and_then(|t| t.enabled),
+            pr_number: data.pr.as_ref().and_then(|p| p.number),
+            pr_state: data.pr.and_then(|p| p.review_state),
+            prompt_cache: data.prompt_cache,
         });
     }
 }
@@ -711,5 +756,35 @@ mod tests {
         repo.set_head_detached(oid).unwrap();
         let result = git_part(tmp.path().to_str().unwrap());
         assert!(result.contains(&oid.to_string()[..7]));
+    }
+
+    const MINIMAL: &str = r#""model": {"display_name": "Fable"}, "workspace": {"current_dir": "/tmp"},
+        "context_window": {}, "cost": {}"#;
+
+    #[test]
+    fn new_fields_are_parsed() {
+        let d: Input = serde_json::from_str(&format!(
+            r#"{{{MINIMAL}, "effort": {{"level": "xhigh"}}, "fast_mode": true,
+            "thinking": {{"enabled": true}}, "pr": {{"number": 7, "review_state": "draft"}},
+            "prompt_cache": {{"misses": 1, "ttl": "5m", "miss_causes": {{"ttl_expired_5m": 1}}}}}}"#
+        ))
+        .unwrap();
+        assert_eq!(d.effort.unwrap().level.as_deref(), Some("xhigh"));
+        assert_eq!(d.fast_mode, Some(true));
+        assert_eq!(d.pr.unwrap().number, Some(7));
+        let pc = d.prompt_cache.unwrap();
+        assert_eq!(pc.misses, Some(1));
+        assert_eq!(pc.miss_causes.as_deref(), Some(r#"{"ttl_expired_5m":1}"#));
+    }
+
+    #[test]
+    fn unexpected_shapes_in_new_fields_do_not_break_the_render() {
+        let d: Input = serde_json::from_str(&format!(
+            r#"{{{MINIMAL}, "effort": "high", "fast_mode": "yes", "pr": null,
+            "prompt_cache": {{"ttl": 300}}}}"#
+        ))
+        .unwrap();
+        assert!(d.effort.is_none() && d.fast_mode.is_none() && d.pr.is_none());
+        assert!(d.prompt_cache.is_none());
     }
 }

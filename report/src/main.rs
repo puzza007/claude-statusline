@@ -46,7 +46,10 @@ const SAMPLES: &str = "SELECT ts, substr(session_id,1,8) sid, cwd, model_id, mod
     input_tokens, output_tokens, cost_usd, duration_ms, api_ms, cc_lines_added cca,
     cc_lines_removed ccr, diff_added da, diff_removed dr, branch, five_hour_pct h5,
     five_hour_resets h5r, seven_day_pct d7, seven_day_resets d7r, uncached_in ui,
-    cache_write cw, cache_read cr
+    cache_write cw, cache_read cr, ctx_size cs, cc_version ccv, effort eff, fast_mode fast,
+    thinking think, pr_number prn, pr_state prs, pc_requests pcreq, pc_misses pcm,
+    pc_hit_ratio pch, pc_miss_recache_tokens pcr, pc_last_miss_at pcla,
+    pc_last_miss_cause pclc, pc_miss_causes pcmc
     FROM samples WHERE rowid IN rarray(?1)
     ORDER BY ts, rowid";
 const LIMITS: &str =

@@ -83,7 +83,7 @@ footer{color:var(--muted);font-size:12px;max-width:65ch}
 <section class="panel">
   <div class="panel-head"><h2>Context growth — input tokens per session</h2><div class="legend" id="lg1"></div></div>
   <div class="chart" id="c1"></div>
-  <p class="note">Rings mark the peak before a context compaction (input tokens fell by more than 30% within a session); hover for the drop. Lines break where a session had no samples for two hours. Shaded bands are idle gaps with no session active.</p>
+  <p class="note">Rings mark the peak before a context compaction (input tokens fell by more than 30% within a session); hover for the drop and, from Claude Code 2.1.336 on, how close the session was to auto-compacting. Lines break where a session had no samples for two hours. Shaded bands are idle gaps with no session active.</p>
 </section>
 <div class="two">
 <section class="panel">
@@ -111,7 +111,7 @@ footer{color:var(--muted);font-size:12px;max-width:65ch}
 <section class="panel">
   <div class="panel-head"><h2>Uncommitted diff size</h2><div class="legend" id="lg6"></div></div>
   <div class="chart" id="c6"></div>
-  <p class="note">Insertions + deletions vs HEAD as the statusline saw them; drops to zero on commit. Ticks under the axis mark branch switches; hover for the branch.</p>
+  <p class="note">Insertions + deletions vs HEAD as the statusline saw them; drops to zero on commit. Ticks under the axis mark branch switches and pull request changes (opened, review state); hover for details.</p>
 </section>
 <section class="panel">
   <div class="panel-head"><h2>Lines Claude has added</h2><div class="legend" id="lg7"></div></div>
@@ -147,6 +147,30 @@ footer{color:var(--muted);font-size:12px;max-width:65ch}
   <div class="chart" id="c12"></div>
   <p class="note" id="cache-note">Share of input tokens read from the prompt cache each hour, across all sessions. Dips are cache writes: new or compacted contexts, or caches that expired while idle.</p>
 </section>
+<div class="two">
+<section class="panel">
+  <div class="panel-head"><h2>Prompt cache misses</h2><div class="legend" id="lg13"></div></div>
+  <div class="chart" id="c13"></div>
+  <p class="note" id="miss-note">Claude Code's cumulative <code class="mono">prompt_cache.misses</code> per session: requests that re-processed more than 5% (and at least 2,000 tokens) of what they could have read from cache, with no compaction to explain it. Rings mark each miss; hover for the cause.</p>
+</section>
+<section class="panel">
+  <div class="panel-head"><h2>Miss causes</h2><div class="legend" id="lg14"></div></div>
+  <div class="chart" id="c14"></div>
+  <p class="note">Misses in the window by the cause Claude Code diagnosed, from <code class="mono">prompt_cache.miss_causes</code>. One miss can have several causes.</p>
+</section>
+</div>
+<div class="two">
+<section class="panel">
+  <div class="panel-head"><h2>Session cache hit ratio</h2><div class="legend" id="lg15"></div></div>
+  <div class="chart" id="c15"></div>
+  <p class="note">Claude Code's <code class="mono">prompt_cache.hit_ratio</code>: cache reads as a share of all input tokens over the whole session, main conversation only.</p>
+</section>
+<section class="panel">
+  <div class="panel-head"><h2>Spend by effort</h2><div class="legend" id="lg16"></div></div>
+  <div class="chart" id="c16"></div>
+  <p class="note" id="effort-note">Cost of each turn by the session's <code class="mono">effort.level</code> at the time, split by fast mode. Turns with thinking off are labelled separately.</p>
+</section>
+</div>
 <section class="panel">
   <h2>Sessions</h2>
   <div class="tablewrap"><table id="sessions"></table></div>
@@ -155,7 +179,7 @@ footer{color:var(--muted);font-size:12px;max-width:65ch}
   <details id="samplesbox"><summary>All samples as a table</summary>
   <div class="tablewrap"><table id="samples"></table></div></details>
 </section>
-<footer>Source: <code class="mono">~/.local/share/claude-statusline/history.db</code> — tables <code class="mono">samples</code> (including the last request's cache split in <code class="mono">uncached_in</code>, <code class="mono">cache_write</code>, <code class="mono">cache_read</code>), <code class="mono">sessions</code>, <code class="mono">usage_limits</code>. Times shown in your local zone. Rate-limit lines show the running max within each reset window, because a session waking from idle first reports the values it last saw. Costs are Claude Code's cumulative <code class="mono">total_cost_usd</code>; the spend chart subtracts each session's first observed value.</footer>
+<footer>Source: <code class="mono">~/.local/share/claude-statusline/history.db</code> — tables <code class="mono">samples</code> (including the last request's cache split in <code class="mono">uncached_in</code>, <code class="mono">cache_write</code>, <code class="mono">cache_read</code>, and Claude Code's <code class="mono">prompt_cache</code> statistics in the <code class="mono">pc_*</code> columns), <code class="mono">sessions</code>, <code class="mono">usage_limits</code>. Times shown in your local zone. Rate-limit lines show the running max within each reset window, because a session waking from idle first reports the values it last saw. Costs are Claude Code's cumulative <code class="mono">total_cost_usd</code>; the spend chart subtracts each session's first observed value.</footer>
 </div>
 <div class="zoombar mono" id="zoombar" role="status" hidden><span id="zoomtext"></span><button type="button" id="zoomreset">Reset zoom</button></div>
 <script type="application/json" id="data">__DATA__</script>
@@ -173,6 +197,11 @@ const fmtK=n=>n>=1000?(n/1000).toFixed(n>=10000?0:1)+"k":String(Math.round(n));
 const tilde=p=>p?p.replace(/^\/Users\/[^/]+/,"~"):"—";
 const $=s=>document.querySelector(s);
 const WEEK=7*24*3600;
+// Context as a share of the full window, from token counts, so it means the same for
+// every Claude Code version. Its used_percentage (ctx_pct) was that before 2.1.336 and
+// the share of the auto-compact threshold from then on.
+const winPct=r=>r.cs?r.input_tokens/r.cs*100:null;
+const verGE=(v,min)=>{if(!v)return false;const a=v.split(".").map(Number),b=min.split(".").map(Number);for(let i=0;i<b.length;i++){if((a[i]??0)!==b[i])return (a[i]??0)>b[i];}return true;};
 
 const SESS={},bySid={};
 for(const s of D.sessions)bySid[s.sid]=[];
@@ -186,6 +215,8 @@ const ranked=[...D.sessions].sort((a,b)=>spent(bySid[b.sid])-spent(bySid[a.sid])
 const homeDir=rows=>{const n=new Map();for(const r of rows)if(r.cwd)n.set(r.cwd,(n.get(r.cwd)??0)+1);return [...n].sort((a,b)=>b[1]-a[1])[0]?.[0];};
 ranked.forEach((s,i)=>{SESS[s.sid]={name:(homeDir(bySid[s.sid])??s.cwd).split("/").pop(),model:modelName(bySid[s.sid].at(-1)),color:i<SLOTS.length&&spent(bySid[s.sid])>0?SLOTS[i]:"var(--muted)",major:i<SLOTS.length&&spent(bySid[s.sid])>0};});
 const MAJOR=ranked.filter(s=>SESS[s.sid].major);
+const SVER=Object.fromEntries(D.sessions.map(s=>[s.sid,s.cc_version]));
+const compactPct=r=>verGE(r.ccv??SVER[r.sid],"2.1.336")?r.ctx_pct:null;
 const legendName=s=>{const i=SESS[s.sid],dup=MAJOR.filter(o=>SESS[o.sid].name===i.name&&SESS[o.sid].model===i.model).length>1;return i.name+" · "+i.model+(dup?" · "+s.sid.slice(0,4):"");};
 const minor=D.sessions.length-MAJOR.length;
 const t0=Math.min(...D.samples.map(r=>r.ts)),t1=Math.max(...D.samples.map(r=>r.ts),...D.limits.map(r=>r.ts));
@@ -202,6 +233,21 @@ const idle=[];for(let i=1;i<all.length;i++)if(all[i].ts-all[i-1].ts>=300)idle.pu
 const idleSecs=idle.reduce((a,g)=>a+g.b-g.a,0);
 const turns=Object.entries(bySid).filter(([sid])=>SESS[sid].major).flatMap(([sid,rows])=>rows.map((r,i)=>({sid,t:r.ts,cost:i?r.cost_usd-rows[i-1].cost_usd:0,out:r.output_tokens})).filter(x=>x.cost>0.0005));
 const branchSwitches=Object.entries(bySid).filter(([sid])=>SESS[sid].major).flatMap(([sid,rows])=>rows.filter((r,i)=>i&&r.branch&&r.branch!==rows[i-1].branch).map(r=>({t:r.ts,sid,branch:r.branch})));
+// Each rise in a session's cumulative miss count is one or more misses; the row's
+// last_miss_at and last_miss_cause describe the latest of them.
+const parseJ=t=>{try{return t?JSON.parse(t):null}catch{return null}};
+const missEvents=Object.entries(bySid).flatMap(([sid,rows])=>{let prev=null;return rows.flatMap(r=>{if(r.pcm==null)return [];const p=prev;prev=r;
+  if(!p||r.pcm<=p.pcm)return [];return [{sid,t:r.pcla??r.ts,n:r.pcm-p.pcm,tokens:(r.pcr??0)-(p.pcr??0),cause:parseJ(r.pclc)}];});});
+const causeText=c=>{if(!c?.causes)return "cause unknown";const x=[];if(c.tools_added)x.push("+"+c.tools_added+" tools");if(c.tools_removed)x.push("−"+c.tools_removed+" tools");if(c.system_char_delta)x.push((c.system_char_delta>0?"+":"")+c.system_char_delta+" system chars");return c.causes.join(", ")+(x.length?" ("+x.join(", ")+")":"");};
+// Causes counted over the window: each session's last miss_causes minus its first.
+const missCauses=(()=>{const n=new Map();for(const rows of Object.values(bySid)){const w=rows.filter(r=>r.pcmc!=null||r.pcm!=null);if(!w.length)continue;
+  const a=parseJ(w[0].pcmc)??{},b=parseJ(w.at(-1).pcmc)??{};for(const [k,v] of Object.entries(b)){const d=v-(a[k]??0);if(d>0)n.set(k,(n.get(k)??0)+d);}}
+  return [...n].sort((x,y)=>y[1]-x[1]);})();
+// PR changes: a new number, or a new review state on the same one.
+const prChanges=Object.entries(bySid).filter(([sid])=>SESS[sid].major).flatMap(([sid,rows])=>{let last=null;return rows.flatMap(r=>{
+  if(r.ccv==null)return [];// recorded from statusline rows that carry cc_version on
+  const k=r.prn==null?null:r.prn+"|"+(r.prs??"");if(k===last)return [];const p=last;last=k;if(k==null)return [];
+  const same=p?.split("|")[0]===String(r.prn);return [{t:r.ts,sid,tip:`${SESS[sid].name} PR #${r.prn} ${same?"→ "+(r.prs??"open"):"open"+(r.prs?" ("+r.prs+")":"")}`}];});});
 const spend=Object.values(bySid).reduce((a,rows)=>a+rows.at(-1).cost_usd-rows[0].cost_usd,0);
 const fable=D.limits.at(-1);
 const cacheRows=D.samples.filter(r=>r.cr!=null);
@@ -227,7 +273,8 @@ const kp=[["Sessions",String(D.sessions.length),(minor?minor+" with no spend · 
  ["Spend in window","$"+spend.toFixed(spend>=100?0:2),turns.length+" paid turns"],
  ["Active time",activeMins>=120?(activeMins/60).toFixed(1)+"h":activeMins+"m","of "+(mins>=120?(mins/60).toFixed(1)+"h":mins+"m")+" · "+idle.length+" idle gaps"],
  ["Compactions",String(compactions.length),compactions.length?"largest "+fmtK(Math.max(...compactions.map(c=>c.from-c.to)))+" tokens":"none seen yet"],
- ["Peak context",Math.max(...D.samples.map(r=>r.ctx_pct))+"%","ctx: in the statusline"],
+ (()=>{const p=D.samples.reduce((b,r)=>(winPct(r)??-1)>(winPct(b)??-1)?r:b,D.samples[0]);return ["Peak context",(winPct(p)??0).toFixed(0)+"%",`of the context window · ${fmtK(p.input_tokens)} tokens`];})(),
+ ...missEvents.length?[["Cache misses",String(missEvents.reduce((a,e)=>a+e.n,0)),`${fmtK(missEvents.reduce((a,e)=>a+e.tokens,0))} tokens re-cached<br>top cause ${missCauses[0]?.[0]??"unknown"}`]]:[],
  ...week.length?[["Weekly used",`${weekUsed}%<span>/${weekElapsed.toFixed(0)}%</span>`,`all models<br>used / week gone<br>${weekPace>0?"▲":"▼"} ${Math.abs(weekPace).toFixed(0)} pts ${weekPace>0?"over":"under"} pace<br>resets ${fmtW(d7r)}`]]:[],
  ...D.apiPct.n?[["API time / request",fmtS(D.apiPct.p50),`median · p90 ${fmtS(D.apiPct.p90)}<br>${D.apiPct.n.toLocaleString()} requests · ${(apiMs/3600000).toFixed(1)}h total${D.apiPct.merged?`<br>${D.apiPct.merged.toLocaleString()} overlapping left out`:""}`]]:[],
  ...cacheRows.length?[["Cache hits",cacheHit.toFixed(0)+"%","of input tokens read from cache"]]:[],
@@ -318,9 +365,9 @@ function timeBars(el,allBars,{yFmt=v=>v,h=300,W=520,legendEl,series,tipFmt}){
   brush(el,F);
 }
 
-function histogram(el,labels,series,{h=300,W=520,legendEl,unit="tokens",count="turns"}){
-  const m={t:14,r:16,b:28,l:36},H=h,max=Math.max(...series.flatMap(s=>s.counts));
-  const F=frame({W,H,m,ys:[max],yFmt:v=>Math.round(v),xTicks:false});const {y}=F;
+function histogram(el,labels,series,{h=300,W=520,legendEl,unit="tokens",count="turns",fmt=v=>v.toLocaleString(),yFmt=v=>Math.round(v)}){
+  const m={t:14,r:16,b:28,l:44},H=h,max=Math.max(...series.flatMap(s=>s.counts));
+  const F=frame({W,H,m,ys:[max],yFmt,xTicks:false});const {y}=F;
   const slot=(W-m.l-m.r)/labels.length,bw=Math.min(22,(slot-8)/series.length);
   let svg=F.g;
   labels.forEach((lab,i)=>{const cx=m.l+slot*i+slot/2;svg+=`<text class="axis" x="${cx}" y="${H-8}" text-anchor="middle">${lab}</text>`;
@@ -329,7 +376,7 @@ function histogram(el,labels,series,{h=300,W=520,legendEl,unit="tokens",count="t
   el.innerHTML=`<svg viewBox="0 0 ${W} ${H}">${svg}</svg><div class="tip"></div>`;
   legend(legendEl,series);
   const T=attachTip(el,el.querySelector("svg"));
-  el.querySelectorAll(".bar").forEach(r=>{r.addEventListener("mousemove",e=>{const s=series[+r.dataset.s],i=+r.dataset.b;T.show(e,`<b>${labels[i]} ${unit}</b><br>${s.name}: <b>${s.counts[i].toLocaleString()}</b> ${count}`);});r.addEventListener("mouseleave",T.hide);});
+  el.querySelectorAll(".bar").forEach(r=>{r.addEventListener("mousemove",e=>{const s=series[+r.dataset.s],i=+r.dataset.b;T.show(e,`<b>${labels[i]} ${unit}</b><br>${s.name}: <b>${fmt(s.counts[i])}</b> ${count}`);});r.addEventListener("mouseleave",T.hide);});
 }
 
 function heatmap(el,grid,{W=520,legendEl}){
@@ -364,7 +411,7 @@ function setView(a,b){
 $("#zoomreset").addEventListener("click",()=>setView(t0,t1));
 const sessSeries=key=>MAJOR.map(s=>({name:legendName(s),label:SESS[s.sid].name,color:SESS[s.sid].color,pts:bySid[s.sid].map(r=>({t:r.ts,y:key(r,bySid[s.sid][0]),r}))}));
 
-timeChart(()=>lineChart($("#c1"),sessSeries(r=>r.input_tokens),{yFmt:v=>fmtK(v),legendEl:$("#lg1"),tipFmt:p=>fmtK(p.y)+" tokens · ctx "+p.r.ctx_pct+"% · ⎇ "+p.r.branch,
+timeChart(()=>lineChart($("#c1"),sessSeries(r=>r.input_tokens),{yFmt:v=>fmtK(v),legendEl:$("#lg1"),tipFmt:p=>{const w=winPct(p.r),c=compactPct(p.r);return fmtK(p.y)+" tokens"+(w!=null?" · "+w.toFixed(0)+"% of window":"")+(c!=null?" · "+c.toFixed(0)+"% to auto-compact":"")+" · ⎇ "+p.r.branch;},
   gap:GAP,
   markers:compactions.filter(c=>SESS[c.sid].major).map(c=>({t:c.tp,y:c.from,color:SESS[c.sid].color,tip:`${SESS[c.sid].name} compacted ${fmtK(c.from)}→${fmtK(c.to)}`})),bands:idle}));
 
@@ -394,7 +441,7 @@ timeChart(()=>lineChart($("#c5"),[
 ],{yFmt:v=>v+"%",yMax:100,h:300,W:520,step:true,legendEl:$("#pace-legend")}));
 $("#pace-note").textContent=`${fable.model} usage against the share of its 7-day window already elapsed (window started ${fmtW(fable.resets_at-WEEK)}). Below the dashed line means the budget outlasts the week at this rate.`;
 
-timeChart(()=>lineChart($("#c6"),sessSeries(r=>(r.da??0)+(r.dr??0)),{yFmt:v=>fmtK(v),h:300,W:520,legendEl:$("#lg6"),tipFmt:p=>`+${p.r.da??0} −${p.r.dr??0} · ⎇ ${p.r.branch}`,gap:GAP,markers:branchSwitches.map(b=>({t:b.t,color:SESS[b.sid].color,tip:`${SESS[b.sid].name} switched to ⎇ ${b.branch}`}))}));
+timeChart(()=>lineChart($("#c6"),sessSeries(r=>(r.da??0)+(r.dr??0)),{yFmt:v=>fmtK(v),h:300,W:520,legendEl:$("#lg6"),tipFmt:p=>`+${p.r.da??0} −${p.r.dr??0} · ⎇ ${p.r.branch}`,gap:GAP,markers:[...branchSwitches.map(b=>({t:b.t,color:SESS[b.sid].color,tip:`${SESS[b.sid].name} switched to ⎇ ${b.branch}`})),...prChanges.map(c=>({t:c.t,color:SESS[c.sid].color,tip:c.tip}))]}));
 timeChart(()=>lineChart($("#c7"),sessSeries(r=>r.cca??0),{yFmt:v=>fmtK(v),h:300,W:520,legendEl:$("#lg7"),gap:GAP,tipFmt:p=>`+${p.r.cca??0} −${p.r.ccr??0} lines`}));
 
 const edges=[0,100,250,500,1000,2000,Infinity],labels=edges.slice(0,-1).map((e,i)=>edges[i+1]===Infinity?e+"+":e+"–"+edges[i+1]);
@@ -410,6 +457,33 @@ timeChart(()=>lineChart($("#c12"),[{name:"All sessions",label:"hit",color:"var(-
   {yFmt:v=>v+"%",yMax:100,legendEl:$("#lg12"),gap:3600,bucket:3600,bands:idle,tipFmt:p=>`${p.y.toFixed(0)}% · read ${fmtK(p.h.rd)} · wrote ${fmtK(p.h.wr)} · uncached ${fmtK(p.h.un)}`}));
 if(!cacheRows.length)$("#cache-note").textContent="No cache data yet: it is recorded from this statusline version on.";
 else if(cacheRows[0].ts-t0>86400)$("#cache-note").textContent+=` Recorded since ${fmtW(cacheRows[0].ts)}: ${cacheHours.size} hour${cacheHours.size>1?"s":""} so far, at the right edge.`;
+
+// Prompt cache statistics (Claude Code 2.1.251+), recorded from this statusline version on.
+// Every session with data, not just the six largest: few have it until history builds up.
+const pcSessions=ranked.filter(s=>bySid[s.sid].some(r=>r.pcm!=null));
+const pcSeries=key=>pcSessions.map(s=>({name:legendName(s),label:SESS[s.sid].name,color:SESS[s.sid].color,pts:bySid[s.sid].filter(r=>r[key]!=null).map(r=>({t:r.ts,y:r[key],r}))}));
+const pcEmpty=`<p class="note">No prompt cache data yet: Claude Code sends it from 2.1.251, and it is recorded from this statusline version on.</p>`;
+if(pcSessions.length){
+  // Keep a few ticks of headroom so a session with no misses does not label every gridline 0.
+  const maxMiss=Math.max(0,...D.samples.map(r=>r.pcm??0));
+  timeChart(()=>lineChart($("#c13"),pcSeries("pcm"),{yFmt:v=>Math.round(v),yMax:maxMiss<5?5:undefined,h:300,W:520,step:true,legendEl:$("#lg13"),gap:GAP,
+    tipFmt:p=>`${p.y} misses in ${p.r.pcreq??"?"} requests · ${fmtK(p.r.pcr??0)} tokens re-cached`,
+    markers:missEvents.map(e=>({t:e.t,y:bySid[e.sid].find(r=>r.pcm!=null&&(r.pcla??r.ts)>=e.t)?.pcm,color:SESS[e.sid].color,tip:`${SESS[e.sid].name}: ${e.n>1?e.n+" misses, last ":""}${causeText(e.cause)}`})).filter(k=>k.y!=null)}));
+  timeChart(()=>lineChart($("#c15"),pcSeries("pch").map(s=>({...s,pts:s.pts.map(p=>({...p,y:p.y*100}))})),{yFmt:v=>v.toFixed(0)+"%",yMax:100,h:300,W:520,legendEl:$("#lg15"),gap:GAP,tipFmt:p=>p.y.toFixed(1)+"% of input from cache"}));
+}else{$("#c13").innerHTML=pcEmpty;$("#c15").innerHTML=pcEmpty;}
+if(missCauses.length)histogram($("#c14"),missCauses.map(([k])=>k.replaceAll("_"," ")),[{name:"Misses",color:"var(--s2)",counts:missCauses.map(([,v])=>v)}],{legendEl:$("#lg14"),unit:"",count:"misses"});
+else $("#c14").innerHTML=`<p class="note">${pcSessions.length?"No diagnosed misses in this window.":"No prompt cache data yet."}</p>`;
+
+// Spend by effort level, from each turn's cost and the mode of the row that ends it.
+const EFFORTS=["low","medium","high","xhigh","max"];
+const modeTurns=Object.values(bySid).flatMap(rows=>rows.map((r,i)=>({r,cost:i?r.cost_usd-rows[i-1].cost_usd:0})).filter(x=>x.cost>0.0005&&x.r.ccv!=null));
+const effLabel=r=>(r.eff??"no effort")+(r.think===false?" · no thinking":"");
+const effLabels=[...new Set(modeTurns.map(x=>effLabel(x.r)))].sort((a,b)=>{const i=x=>{const k=EFFORTS.indexOf(x.split(" · ")[0]);return k<0?99:k;};return i(a)-i(b)||a.localeCompare(b);});
+if(modeTurns.length){
+  const fastAny=modeTurns.some(x=>x.r.fast);
+  const ser=(name,color,f)=>({name,color,counts:effLabels.map(l=>Math.round(modeTurns.filter(x=>effLabel(x.r)===l&&f(x.r)).reduce((a,x)=>a+x.cost,0)*100)/100)});
+  histogram($("#c16"),effLabels,fastAny?[ser("Normal","var(--s1)",r=>!r.fast),ser("Fast mode","var(--s4)",r=>r.fast)]:[ser("Spend","var(--s1)",()=>true)],{legendEl:$("#lg16"),unit:"",count:"",fmt:v=>"$"+v.toFixed(2),yFmt:v=>"$"+(v<10?v.toFixed(2):Math.round(v))});
+}else $("#c16").innerHTML=`<p class="note">No turns with effort data yet: it is recorded from this statusline version on.</p>`;
 
 const grid=Array.from({length:7},()=>Array(24).fill(0));
 for(const r of D.samples){const d=new Date(r.ts*1000);grid[(d.getDay()+6)%7][d.getHours()]++;}
@@ -427,10 +501,10 @@ const repos=rows=>{const h=homeDir(rows);return [...new Set(rows.map(r=>r.cwd).f
 // Under the session name, only when it says more than ~/src/<name>.
 const dirsLine=(rows,name)=>{const ds=repos(rows);return ds.length===1&&ds[0]==="~/src/"+name?"":`<div class="mono more dirs">${ds.join(", ")}</div>`;};
 const th=cols=>"<tr>"+cols.map(([c,n])=>`<th class="${n?'num':''}">${c}</th>`).join("")+"</tr>";
-$("#sessions").innerHTML=th([["Session"],["Model"],["Branches"],["Active"],["Samples",1],["Turns",1],["Context",1],["Session cost",1],["Spent here",1]])+
-  ranked.map(s=>{const rows=bySid[s.sid],i=SESS[s.sid];return `<tr><td><span class="sw" style="background:${i.color}"></span>${i.name}${dirsLine(rows,i.name)}</td><td>${i.model}</td>${branchCell(rows)}<td class="mono">${fmtX(s.first_seen)} →<br>${fmtX(s.last_seen)}</td><td class="num">${rows.length}</td><td class="num">${turns.filter(t=>t.sid===s.sid).length}</td><td class="num">${rows.find(r=>r.ctx_pct!=null)?.ctx_pct??0}% → ${rows.findLast(r=>r.ctx_pct!=null)?.ctx_pct??0}%</td><td class="num">$${rows.at(-1).cost_usd.toFixed(2)}</td><td class="num">$${(rows.at(-1).cost_usd-rows[0].cost_usd).toFixed(2)}</td></tr>`;}).join("");
+$("#sessions").innerHTML=th([["Session"],["Model"],["Branches"],["Active"],["Samples",1],["Turns",1],["Context",1],["PR"],["Session cost",1],["Spent here",1]])+
+  ranked.map(s=>{const rows=bySid[s.sid],i=SESS[s.sid];return `<tr><td><span class="sw" style="background:${i.color}"></span>${i.name}${dirsLine(rows,i.name)}</td><td>${i.model}</td>${branchCell(rows)}<td class="mono">${fmtX(s.first_seen)} →<br>${fmtX(s.last_seen)}</td><td class="num">${rows.length}</td><td class="num">${turns.filter(t=>t.sid===s.sid).length}</td><td class="num">${(winPct(rows.find(r=>winPct(r)!=null)??{})??0).toFixed(0)}% → ${(winPct(rows.findLast(r=>winPct(r)!=null)??{})??0).toFixed(0)}%</td><td class="mono">${(()=>{const r=rows.findLast(r=>r.prn!=null);return r?`#${r.prn}${r.prs?" "+r.prs:""}`:"—";})()}</td><td class="num">$${rows.at(-1).cost_usd.toFixed(2)}</td><td class="num">$${(rows.at(-1).cost_usd-rows[0].cost_usd).toFixed(2)}</td></tr>`;}).join("");
 // Built on first open: one row per sample is most of the page's DOM, and the table is collapsed.
 $("#samplesbox").addEventListener("toggle",e=>{if(!e.target.open||$("#samples").rows.length)return;
-$("#samples").innerHTML=th([["Time"],["Session"],["cwd"],["Model"],["ctx",1],["Input",1],["Output",1],["Cost",1],["Diff",1],["Branch"],["5h",1],["7d",1]])+
-  D.samples.map(r=>`<tr><td class="mono">${fmtT(r.ts)}</td><td>${SESS[r.sid].name}</td><td class="mono">${tilde(r.cwd)}</td><td class="mono">${r.model_id}</td><td class="num">${r.ctx_pct}%</td><td class="num">${r.input_tokens.toLocaleString()}</td><td class="num">${r.output_tokens.toLocaleString()}</td><td class="num">$${r.cost_usd.toFixed(2)}</td><td class="num">+${r.da??0} −${r.dr??0}</td><td class="mono">${r.branch}</td><td class="num">${r.h5}%</td><td class="num">${r.d7}%</td></tr>`).join("");});
+$("#samples").innerHTML=th([["Time"],["Session"],["cwd"],["Model"],["ctx",1],["Effort"],["Misses",1],["Input",1],["Output",1],["Cost",1],["Diff",1],["Branch"],["5h",1],["7d",1]])+
+  D.samples.map(r=>`<tr><td class="mono">${fmtT(r.ts)}</td><td>${SESS[r.sid].name}</td><td class="mono">${tilde(r.cwd)}</td><td class="mono">${r.model_id}</td><td class="num">${winPct(r)?.toFixed(0)??"—"}%</td><td>${r.eff??"—"}${r.fast?" · fast":""}</td><td class="num">${r.pcm??"—"}</td><td class="num">${r.input_tokens.toLocaleString()}</td><td class="num">${r.output_tokens.toLocaleString()}</td><td class="num">$${r.cost_usd.toFixed(2)}</td><td class="num">+${r.da??0} −${r.dr??0}</td><td class="mono">${r.branch}</td><td class="num">${r.h5}%</td><td class="num">${r.d7}%</td></tr>`).join("");});
 </script>
