@@ -15,13 +15,16 @@ struct Row {
     input: Option<i64>,
     /// Interned, so equality is string equality without a string per row.
     branch: Option<u32>,
+    /// The open PR's number and interned review state.
+    pr: Option<(i64, Option<u32>)>,
 }
 
 #[derive(Default)]
 pub struct Index {
     /// Each session's rows ordered by (ts, rowid).
     sessions: HashMap<String, Vec<Row>>,
-    branches: HashMap<String, u32>,
+    /// Interned branch names and PR review states.
+    strings: HashMap<String, u32>,
     last_id: i64,
     count: i64,
 }
@@ -53,7 +56,7 @@ impl Index {
             *self = Index::default();
         }
         let mut stmt = conn.prepare(
-            "SELECT rowid, session_id, ts, api_ms, input_tokens, branch
+            "SELECT rowid, session_id, ts, api_ms, input_tokens, branch, pr_number, pr_state
              FROM samples WHERE rowid > ?1 ORDER BY rowid",
         )?;
         // Collected before anything is applied, so a failed read leaves the index as it was.
@@ -63,12 +66,13 @@ impl Index {
                     r.get::<_, String>(1)?,
                     r.get::<_, Option<String>>(5)?,
                     (r.get(0)?, r.get(2)?, r.get(3)?, r.get(4)?),
+                    (r.get::<_, Option<i64>>(6)?, r.get::<_, Option<String>>(7)?),
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        for (sid, branch, (id, ts, api_ms, input)) in new {
-            let next = self.branches.len() as u32;
-            let branch = branch.map(|b| *self.branches.entry(b).or_insert(next));
+        for (sid, branch, (id, ts, api_ms, input), (pr_number, pr_state)) in new {
+            let branch = branch.map(|b| self.intern(b));
+            let pr = pr_number.map(|n| (n, pr_state.map(|s| self.intern(s))));
             let rows = self.sessions.entry(sid).or_default();
             let row = Row {
                 id,
@@ -76,6 +80,7 @@ impl Index {
                 api_ms,
                 input,
                 branch,
+                pr,
             };
             // Rows arrive in rowid order, which is time order unless a clock stepped back.
             let at = rows.partition_point(|r| (r.ts, r.id) <= (ts, id));
@@ -86,12 +91,17 @@ impl Index {
         Ok(())
     }
 
+    fn intern(&mut self, s: String) -> u32 {
+        let next = self.strings.len() as u32;
+        *self.strings.entry(s).or_insert(next)
+    }
+
     /// The samples to send for the window starting at `since` and per-request API time.
     ///
     /// Keeps the last sample of each session per `bucket`-second bucket, plus the
     /// samples the page derives events from: each session's first in the window (spend
     /// is measured from it), any followed by a compaction (input tokens falling below
-    /// 70%, so the peak can be marked) and any branch change. Cumulative columns (cost,
+    /// 70%, so the peak can be marked) and any branch or pull request change. Cumulative columns (cost,
     /// tokens, lines) stay exact at the kept points; only intermediate steps are dropped.
     ///
     /// Claude Code's cumulative `total_api_duration_ms` moves once per completed API
@@ -110,7 +120,7 @@ impl Index {
                 let next = w.get(i + 1);
                 let compacted = matches!((next.and_then(|n| n.input), r.input),
                     (Some(n), Some(c)) if (n as f64) < c as f64 * 0.7);
-                if prev.is_none_or(|p| p.branch != r.branch)
+                if prev.is_none_or(|p| p.branch != r.branch || p.pr != r.pr)
                     || next.is_none_or(|n| n.ts / bucket != r.ts / bucket)
                     || compacted
                 {

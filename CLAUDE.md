@@ -95,12 +95,12 @@ the JSON as `\u003c` so no value can end the script block. The database is opene
 request with a 500 ms busy timeout; `?days=N` (default 30, `all`) bounds the rows so the page does
 not grow without limit; `?bucket=N` (seconds, default 60, `0` for effectively raw) keeps
 only the last sample per session per bucket, plus each session's first sample, compaction peaks and
-branch changes, so the page's spend, compaction and branch-switch numbers match the raw data at
+branch and pull request changes, so the page's spend, compaction, branch-switch and PR numbers match the raw data at
 about a quarter of the size. Idle bands can be up to one bucket longer. Per-request API time comes from the raw samples, not the downsampled
 ones: each increase in the cumulative `api_ms` is one request, except an increase longer than the
 wall time since the previous one, which is overlapping requests (parallel subagents) and is
 excluded. Downsampling and API time are computed in Rust by `report/src/index.rs`, which keeps
-(rowid, ts, api_ms, input_tokens, branch) for every sample in memory per session and on each request
+(rowid, ts, api_ms, input_tokens, branch, PR number and state) for every sample in memory per session and on each request
 reads only rows with a rowid above the last one seen. That relies on the statusline only ever
 inserting samples; if `count(*)` of the rows already read changes (file replaced, rows deleted) the
 index is rebuilt. Only the kept samples' full columns are then fetched, via `rarray()`. Rows are written
