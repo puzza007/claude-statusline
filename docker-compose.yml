@@ -11,3 +11,10 @@ services:
       # so SQLite can see the -wal/-shm files that WAL mode keeps beside it.
       - ${CLAUDE_STATUSLINE_DATA:-~/.local/share/claude-statusline}:/data
     restart: unless-stopped
+    # The image is a single static binary, so it needs no root, no writable
+    # rootfs and no capabilities. /data stays writable: SQLite readers of a WAL
+    # database still write the -shm file.
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
