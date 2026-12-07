@@ -16,6 +16,7 @@
 use crate::usage::ScopedLimit;
 use crate::{GitStatus, now_secs, xdg_dir};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Deserializer};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -28,6 +29,27 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE samples ADD COLUMN uncached_in INTEGER;
      ALTER TABLE samples ADD COLUMN cache_write INTEGER;
      ALTER TABLE samples ADD COLUMN cache_read INTEGER;",
+    // Claude Code version per row (its ctx_pct changed meaning in 2.1.336), the
+    // session's mode, its open PR and the prompt cache statistics.
+    "ALTER TABLE samples ADD COLUMN cc_version TEXT;
+     ALTER TABLE samples ADD COLUMN effort TEXT;
+     ALTER TABLE samples ADD COLUMN fast_mode INTEGER;
+     ALTER TABLE samples ADD COLUMN thinking INTEGER;
+     ALTER TABLE samples ADD COLUMN pr_number INTEGER;
+     ALTER TABLE samples ADD COLUMN pr_state TEXT;
+     ALTER TABLE samples ADD COLUMN pc_warm INTEGER;
+     ALTER TABLE samples ADD COLUMN pc_ttl TEXT;
+     ALTER TABLE samples ADD COLUMN pc_expires_at INTEGER;
+     ALTER TABLE samples ADD COLUMN pc_requests INTEGER;
+     ALTER TABLE samples ADD COLUMN pc_misses INTEGER;
+     ALTER TABLE samples ADD COLUMN pc_rebuilds INTEGER;
+     ALTER TABLE samples ADD COLUMN pc_hit_ratio REAL;
+     ALTER TABLE samples ADD COLUMN pc_write_tokens INTEGER;
+     ALTER TABLE samples ADD COLUMN pc_miss_recache_tokens INTEGER;
+     ALTER TABLE samples ADD COLUMN pc_last_miss_at INTEGER;
+     ALTER TABLE samples ADD COLUMN pc_last_miss_cause TEXT;
+     ALTER TABLE samples ADD COLUMN pc_miss_causes TEXT;
+     ALTER TABLE samples ADD COLUMN pc_recache_if_cold INTEGER;",
 ];
 /// A sample is written even when nothing changed once this long has passed.
 const HEARTBEAT: i64 = 5 * 60;
@@ -89,6 +111,36 @@ CREATE TABLE usage_limits (
 );
 ";
 
+/// Claude Code's `prompt_cache` object, as sent. The two cause fields are objects
+/// whose keys are open-ended, so they are kept as their JSON text.
+#[derive(Debug, Default, Deserialize)]
+pub struct PromptCache {
+    pub warm: Option<bool>,
+    /// `"5m"` or `"1h"`.
+    pub ttl: Option<String>,
+    pub expires_at: Option<i64>,
+    /// Main-conversation requests this session; this and the counts below are cumulative.
+    pub requests: Option<i64>,
+    pub misses: Option<i64>,
+    pub expected_rebuilds: Option<i64>,
+    /// 0 to 1.
+    pub hit_ratio: Option<f64>,
+    pub cache_write_tokens: Option<i64>,
+    pub miss_recache_tokens: Option<i64>,
+    pub last_miss_at: Option<i64>,
+    #[serde(default, deserialize_with = "json_text")]
+    pub last_miss_cause: Option<String>,
+    #[serde(default, deserialize_with = "json_text")]
+    pub miss_causes: Option<String>,
+    pub recache_tokens_if_cold: Option<i64>,
+}
+
+fn json_text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<serde_json::Value>::deserialize(d)?
+        .filter(|v| !v.is_null())
+        .map(|v| v.to_string()))
+}
+
 /// Everything recorded about one render.
 #[derive(Debug, Default)]
 pub struct Sample {
@@ -115,6 +167,12 @@ pub struct Sample {
     pub five_hour_resets: Option<i64>,
     pub seven_day_pct: Option<f64>,
     pub seven_day_resets: Option<i64>,
+    pub effort: Option<String>,
+    pub fast_mode: Option<bool>,
+    pub thinking: Option<bool>,
+    pub pr_number: Option<i64>,
+    pub pr_state: Option<String>,
+    pub prompt_cache: Option<PromptCache>,
 }
 
 impl Sample {
@@ -148,6 +206,12 @@ impl Sample {
             five_hour_resets,
             seven_day_pct,
             seven_day_resets,
+            effort,
+            fast_mode,
+            thinking,
+            pr_number,
+            pr_state,
+            prompt_cache,
         } = self;
         let mut h = DefaultHasher::new();
         (
@@ -163,8 +227,30 @@ impl Sample {
         (uncached_in, cache_write, cache_read).hash(&mut h);
         (cc_lines_added, cc_lines_removed, git).hash(&mut h);
         (five_hour_resets, seven_day_resets).hash(&mut h);
-        for pct in [ctx_pct, cost_usd, five_hour_pct, seven_day_pct] {
+        (effort, fast_mode, thinking, pr_number, pr_state).hash(&mut h);
+        let hit_ratio = prompt_cache.as_ref().and_then(|p| p.hit_ratio);
+        for pct in [ctx_pct, cost_usd, five_hour_pct, seven_day_pct, &hit_ratio] {
             pct.map(f64::to_bits).hash(&mut h);
+        }
+        if let Some(PromptCache {
+            warm,
+            ttl,
+            expires_at,
+            requests,
+            misses,
+            expected_rebuilds,
+            hit_ratio: _,
+            cache_write_tokens,
+            miss_recache_tokens,
+            last_miss_at,
+            last_miss_cause,
+            miss_causes,
+            recache_tokens_if_cold,
+        }) = prompt_cache
+        {
+            (warm, ttl, expires_at, requests, misses, expected_rebuilds).hash(&mut h);
+            (cache_write_tokens, miss_recache_tokens, last_miss_at).hash(&mut h);
+            (last_miss_cause, miss_causes, recache_tokens_if_cold).hash(&mut h);
         }
         h.finish() as i64
     }
@@ -234,14 +320,21 @@ fn record_in(conn: &mut Connection, sample: &Sample, now: i64) -> rusqlite::Resu
     let last_sample = if changed { now } else { last_sample };
     if changed {
         let git = sample.git.as_ref();
+        let pc = sample.prompt_cache.as_ref();
         tx.execute(
             "INSERT INTO samples (ts, session_id, cwd, model, model_id, ctx_pct, input_tokens,
                 output_tokens, ctx_size, cost_usd, duration_ms, api_ms, cc_lines_added,
                 cc_lines_removed, diff_added, diff_removed, branch, staged, modified, deleted,
                 untracked, conflicted, stashes, ahead, behind, five_hour_pct, five_hour_resets,
-                seven_day_pct, seven_day_resets, uncached_in, cache_write, cache_read)
+                seven_day_pct, seven_day_resets, uncached_in, cache_write, cache_read, cc_version,
+                effort, fast_mode, thinking, pr_number, pr_state, pc_warm, pc_ttl, pc_expires_at,
+                pc_requests, pc_misses, pc_rebuilds, pc_hit_ratio, pc_write_tokens,
+                pc_miss_recache_tokens, pc_last_miss_at, pc_last_miss_cause, pc_miss_causes,
+                pc_recache_if_cold)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)",
+                ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33,
+                ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44, ?45, ?46, ?47, ?48, ?49,
+                ?50, ?51)",
             params![
                 now,
                 sample.session_id,
@@ -275,6 +368,25 @@ fn record_in(conn: &mut Connection, sample: &Sample, now: i64) -> rusqlite::Resu
                 sample.uncached_in,
                 sample.cache_write,
                 sample.cache_read,
+                sample.cc_version,
+                sample.effort,
+                sample.fast_mode,
+                sample.thinking,
+                sample.pr_number,
+                sample.pr_state,
+                pc.and_then(|p| p.warm),
+                pc.and_then(|p| p.ttl.as_deref()),
+                pc.and_then(|p| p.expires_at),
+                pc.and_then(|p| p.requests),
+                pc.and_then(|p| p.misses),
+                pc.and_then(|p| p.expected_rebuilds),
+                pc.and_then(|p| p.hit_ratio),
+                pc.and_then(|p| p.cache_write_tokens),
+                pc.and_then(|p| p.miss_recache_tokens),
+                pc.and_then(|p| p.last_miss_at),
+                pc.and_then(|p| p.last_miss_cause.as_deref()),
+                pc.and_then(|p| p.miss_causes.as_deref()),
+                pc.and_then(|p| p.recache_tokens_if_cold),
             ],
         )?;
     }
@@ -508,5 +620,59 @@ mod tests {
         let mut c = open(&path).unwrap();
         assert!(record_in(&mut c, &sample(), 1000).unwrap());
         assert!(path.exists());
+    }
+
+    /// The example from Claude Code's statusline docs.
+    const PROMPT_CACHE: &str = r#"{"warm": true, "caching_observed": true, "ttl": "1h",
+        "expires_at": 1738429200, "requests": 14, "misses": 2, "expected_rebuilds": 1,
+        "hit_ratio": 0.91, "cache_write_tokens": 352000, "miss_recache_tokens": 310200,
+        "last_miss_at": 1738425230,
+        "last_miss_cause": {"causes": ["tools_changed"], "tools_added": 2, "tools_removed": 0},
+        "miss_causes": {"tools_changed": 2}, "recache_tokens_if_cold": 45000}"#;
+
+    #[test]
+    fn prompt_cache_is_recorded() {
+        let mut c = conn();
+        let mut s = sample();
+        s.cc_version = Some("2.1.337".into());
+        s.effort = Some("high".into());
+        s.fast_mode = Some(false);
+        s.pr_number = Some(14);
+        s.pr_state = Some("approved".into());
+        s.prompt_cache = Some(serde_json::from_str(PROMPT_CACHE).unwrap());
+        record_in(&mut c, &s, 1000).unwrap();
+        let row: (String, String, i64, i64, f64, String, String) = c
+            .query_row(
+                "SELECT cc_version, effort, fast_mode, pc_misses, pc_hit_ratio,
+                    pc_miss_causes, pc_last_miss_cause FROM samples",
+                [],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(row.0, "2.1.337");
+        assert_eq!(row.1, "high");
+        assert_eq!((row.2, row.3, row.4), (0, 2, 0.91));
+        assert_eq!(row.5, r#"{"tools_changed":2}"#);
+        assert!(row.6.contains("tools_changed"));
+    }
+
+    #[test]
+    fn a_new_cache_miss_writes_a_row() {
+        let mut c = conn();
+        let mut s = sample();
+        s.prompt_cache = Some(serde_json::from_str(PROMPT_CACHE).unwrap());
+        record_in(&mut c, &s, 1000).unwrap();
+        s.prompt_cache.as_mut().unwrap().misses = Some(3);
+        assert!(record_in(&mut c, &s, 1001).unwrap());
     }
 }

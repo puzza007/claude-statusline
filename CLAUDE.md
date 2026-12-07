@@ -38,6 +38,12 @@ when the session's cwd is a linked git worktree (the value is the worktree's nam
 Claude Code creates itself, `current_dir` is `<repo>/.claude/worktrees/<name>`; that suffix is
 stripped so the directory reads as the repo root. Worktrees located elsewhere keep their full path.
 
+Context (`ctx:`): Claude Code's `context_window.used_percentage`, shown as sent. Since Claude Code
+2.1.336 it is input tokens as a share of the auto-compact threshold (about 400k on a 1M window);
+before that it was a share of the full window. History therefore records `cc_version` per sample, and
+the report derives context as `input_tokens / ctx_size` (same meaning for every version), adding
+"% to auto-compact" only for samples from 2.1.336 on.
+
 Rate limit time percentages: `t:` shows elapsed time in the 5-hour window, `wk:` shows elapsed time in the 7-day window. Both use the `resets_at` timestamp from Claude Code and inherit their color from the corresponding usage percentage.
 
 Pace indicator: `▲` (over) or `▼` (under) sustainable usage pace for the 7-day window. Color reflects severity: bright green (well under), green (under), yellow (slightly over), red (significantly over).
@@ -72,7 +78,11 @@ is retried whole. `GitStatus` (in `main.rs`, including the uncommitted diff line
 into the fingerprint; `Sample::fingerprint` destructures every field so adding one is a compile
 error until it is placed in or explicitly outside the hash. `samples.uncached_in`/`cache_write`/`cache_read` hold the last API call's input split from
 `context_window.current_usage` (note `total_input_tokens`/`total_output_tokens` are also per-call
-values despite the name, not cumulative). `samples.cwd` is
+values despite the name, not cumulative). Migration 3 adds, per row, `cc_version`, `effort`
+(`effort.level`), `fast_mode`, `thinking`, `pr_number`/`pr_state` (the branch's open PR) and Claude
+Code's `prompt_cache` statistics as `pc_*` columns (cumulative per session; `pc_miss_causes` and
+`pc_last_miss_cause` hold the JSON objects as text). These input fields are parsed leniently
+(`lenient` in `main.rs`): an unexpected shape drops that field, never the render. `samples.cwd` is
 recorded per row (not just the latest on `sessions`) so a branch is always attributable to a repo. `--no-history` disables recording and is forwarded to the refresh child.
 
 Report (`report/`, workspace member `claude-statusline-report`): an axum service that serves the
