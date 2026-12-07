@@ -155,7 +155,7 @@ footer{color:var(--muted);font-size:12px;max-width:65ch}
   <details id="samplesbox"><summary>All samples as a table</summary>
   <div class="tablewrap"><table id="samples"></table></div></details>
 </section>
-<footer>Source: <code class="mono">~/.local/share/claude-statusline/history.db</code> — tables <code class="mono">samples</code> (including the last request's cache split in <code class="mono">uncached_in</code>, <code class="mono">cache_write</code>, <code class="mono">cache_read</code>), <code class="mono">sessions</code>, <code class="mono">usage_limits</code>. Times shown in your local zone. Rate-limit lines take the max across sessions per 3-minute bucket, because a session waking from idle first reports the values it last saw. Costs are Claude Code's cumulative <code class="mono">total_cost_usd</code>; the spend chart subtracts each session's first observed value.</footer>
+<footer>Source: <code class="mono">~/.local/share/claude-statusline/history.db</code> — tables <code class="mono">samples</code> (including the last request's cache split in <code class="mono">uncached_in</code>, <code class="mono">cache_write</code>, <code class="mono">cache_read</code>), <code class="mono">sessions</code>, <code class="mono">usage_limits</code>. Times shown in your local zone. Rate-limit lines show the running max within each reset window, because a session waking from idle first reports the values it last saw. Costs are Claude Code's cumulative <code class="mono">total_cost_usd</code>; the spend chart subtracts each session's first observed value.</footer>
 </div>
 <div class="zoombar mono" id="zoombar" role="status" hidden><span id="zoomtext"></span><button type="button" id="zoomreset">Reset zoom</button></div>
 <script type="application/json" id="data">__DATA__</script>
@@ -373,14 +373,18 @@ timeChart(()=>lineChart($("#c2"),sessSeries((r,f)=>r.cost_usd-f.cost_usd),{yFmt:
 timeChart(()=>timeBars($("#c4"),turns.map(t=>({t:t.t,y:t.cost,color:SESS[t.sid].color,sid:t.sid,out:t.out})),{yFmt:v=>"$"+(v<1?v.toFixed(2):v.toFixed(1)),legendEl:$("#lg4"),
   series:MAJOR.map(s=>({name:SESS[s.sid].name,color:SESS[s.sid].color})),tipFmt:b=>`<b>${fmtV(b.t)}</b> ${SESS[b.sid].name}<br>$${b.y.toFixed(3)} · ${b.out} output tokens`}));
 
-// A session that wakes from idle first renders the rate limits it last saw, so
-// take the max across sessions per 3-minute bucket rather than the raw sequence.
-const bucketMax=key=>{const b=new Map();for(const r of D.samples){const k=Math.floor(r.ts/180)*180;b.set(k,Math.max(b.get(k)??0,r[key]));}return [...b].map(([t,y])=>({t,y}));};
+// A session that wakes from idle first renders the rate limits it last saw, and
+// some renders carry none. Usage only rises within a window, so plot the running
+// max per resets_at window, skipping nulls and samples from an already-ended window.
+const windowMax=(key,rkey)=>{const pts=[];let w=-Infinity,m=-Infinity;
+  for(const r of D.samples){const y=r[key],rw=r[rkey];if(y==null||rw==null||rw<w)continue;
+    if(rw>w){w=rw;m=y;}else if(y>m)m=y;else continue;pts.push({t:r.ts,y:m});}
+  if(pts.length)pts.push({t:t1,y:m});return pts;};
 timeChart(()=>lineChart($("#c3"),[
   {name:fable.model+" weekly (usage API)",label:fable.model.toLowerCase(),color:"var(--s1)",pts:fableSeries.map(r=>({t:r.ts,y:r.used_pct}))},
-  {name:"7-day (all models)",label:"7d",color:"var(--s2)",pts:bucketMax("d7")},
-  {name:"5-hour",label:"5h",color:"var(--s3)",pts:bucketMax("h5")},
-],{yFmt:v=>v+"%",h:300,W:520,step:true,legendEl:$("#lg3")}));
+  {name:"7-day (all models)",label:"7d",color:"var(--s2)",pts:windowMax("d7","d7r")},
+  {name:"5-hour",label:"5h",color:"var(--s3)",pts:windowMax("h5","h5r")},
+].filter(s=>s.pts.length),{yFmt:v=>v+"%",h:300,W:520,step:true,legendEl:$("#lg3")}));
 
 const pace=fable.used_pct-elapsedPct(fable);
 $("#pace").innerHTML=`<b>${pace>0?"▲":"▼"} ${Math.abs(pace).toFixed(0)} pts ${pace>0?"over":"under"} pace</b>`;
