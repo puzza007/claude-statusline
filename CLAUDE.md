@@ -92,7 +92,8 @@ the same file is published as a Claude artifact (which wraps it) and the server 
 the page `JSON.parse`s because that is much faster than compiling a multi-megabyte JS literal) with JSON
 (`samples`, `limits`, `sessions`, `api`, `apiPct`, field names as the template expects) and escapes every `<` in
 the JSON as `\u003c` so no value can end the script block. The database is opened `SQLITE_OPEN_READ_ONLY` per
-request with a 500 ms busy timeout; `?days=N` (default 30, `all`) bounds the rows so the page does
+request with a 500 ms busy timeout and `temp_store = MEMORY` (the container has no writable temp
+directory, so a sort that spills to disk fails with "disk I/O error"); `?days=N` (default 30, `all`) bounds the rows so the page does
 not grow without limit; `?bucket=N` (seconds, default 60, `0` for effectively raw) keeps
 only the last sample per session per bucket, plus each session's first sample, compaction peaks and
 branch and pull request changes, so the page's spend, compaction, branch-switch and PR numbers match the raw data at
