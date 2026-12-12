@@ -63,6 +63,10 @@ fn open(path: &Path) -> rusqlite::Result<Connection> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     conn.busy_timeout(std::time::Duration::from_millis(500))?;
+    // A large `ORDER BY` spills to a temp file, and the container has nowhere to put
+    // one: the image is `scratch` (no /tmp) and its rootfs is read-only. SQLite then
+    // fails the query with "disk I/O error", so keep temp storage in memory.
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
     Ok(conn)
 }
 
